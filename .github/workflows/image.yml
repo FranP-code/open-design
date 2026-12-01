@@ -167,6 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           docker build -f docker/Dockerfile \
+            --build-context "src=$RUNNER_TEMP/src" \
             --build-arg BASE=od-base:ci \
             --build-arg OD_VERSION="$VER" --build-arg OD_UPSTREAM_TAG="$TAG" \
             --build-arg OD_REVISION="$COMMIT" --build-arg OD_CREATED="$(date -u +%FT%TZ)" \

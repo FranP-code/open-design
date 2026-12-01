@@ -33,6 +33,11 @@ RUN cd /opt/od-tools \
  && node -e "const v=n=>require('/opt/od-tools/node_modules/'+n+'/package.json').version; console.log('baked: opencode-ai', v('opencode-ai'), '| hyperframes', v('hyperframes'))" \
  && /opt/od-tools/node_modules/.bin/opencode --version
 
+# Upstream's runtime stage omits design-templates/ (the rendering catalogue, incl. the `hyperframes`
+# skill the daemon resolves for `od project create --skill hyperframes` and the Templates tab), so
+# take it from the patched source tree, passed as the named build context `src`.
+COPY --from=src --chown=open-design:open-design /design-templates /app/design-templates
+
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/od-entrypoint
 
 # Heap: upstream ships 192 MB, too small for agents + video. Overridable: set NODE_OPTIONS at run time.
