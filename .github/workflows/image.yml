@@ -1,0 +1,216 @@
+name: image
+
+# Build, smoke-test and publish ghcr.io/franp-code/open-design for the latest stable upstream
+# OpenDesign release (+ the fork's folder-picker patch). See README.md.
+#
+# This is the ONLY workflow in this repository: the default branch is `image`, which holds just
+# this pipeline. Upstream's workflows exist only on the mirrored upstream/devbox-* branches.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream release tag to build (open-design-vX.Y.Z or X.Y.Z). Empty = latest stable."
+        required: false
+        default: ""
+      force:
+        description: "Rebuild even if the :<version> image already exists"
+        type: boolean
+        default: false
+      push_image:
+        description: "Push the image tags to GHCR. Off = build + smoke test only (a branch created along the way is still pushed)."
+        type: boolean
+        default: true
+      patch_branch:
+        description: "Override the patched branch name (default devbox-<version>). For CI tests, e.g. cipatch-test-0.27.0."
+        required: false
+        default: ""
+
+concurrency:
+  group: od-image
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # keepalive branch
+  packages: write   # GHCR
+  actions: write    # re-enable this workflow
+
+env:
+  UPSTREAM: nexu-io/open-design
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      # A scheduled workflow is switched off after 60 days without repository activity.
+      # (1) every run re-enables itself through the API (covers a manual run of a disabled one);
+      # (2) when the last push is older than 30 days, push an empty commit to the `keepalive`
+      #     branch, which counts as activity and keeps the schedule alive even when upstream is quiet.
+      - name: Keepalive
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/enable" || echo "enable call failed (non-fatal)"
+          pushed=$(gh api "repos/$GITHUB_REPOSITORY" --jq .pushed_at)
+          age_days=$(( ( $(date +%s) - $(date -d "$pushed" +%s) ) / 86400 ))
+          echo "last push: $pushed (${age_days}d ago)"
+          if [ "$age_days" -ge 30 ]; then
+            git config user.name "od-image-ci"; git config user.email "od-image-ci@users.noreply.github.com"
+            git commit --allow-empty -q -m "keepalive $(date -u +%F)"
+            git push -q --force origin HEAD:refs/heads/keepalive
+            echo "pushed keepalive commit"
+          fi
+
+      - name: Resolve the release
+        id: rel
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$UPSTREAM/releases?per_page=50" \
+            --jq '[.[] | select(.prerelease==false and .draft==false and (.tag_name|test("^open-design-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name] | .[]' \
+            | sort -V | tail -1)
+          [ -n "$latest" ] || { echo "::error::no stable upstream release found"; exit 1; }
+          tag=${INPUT_TAG:-$latest}
+          case "$tag" in open-design-v*) ;; v*) tag=open-design-${tag} ;; *) tag=open-design-v${tag} ;; esac
+          ver=${tag#open-design-v}
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          echo "latest stable upstream: $latest; building: $tag"
+          {
+            echo "tag=$tag"; echo "ver=$ver"; echo "image=$image"
+            echo "is_latest=$([ "$tag" = "$latest" ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Already published?
+        id: exists
+        env:
+          IMAGE: ${{ steps.rel.outputs.image }}
+          VER: ${{ steps.rel.outputs.ver }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -uo pipefail
+          if docker buildx imagetools inspect "$IMAGE:$VER" >/tmp/inspect.out 2>/tmp/inspect.err; then
+            found=true
+          elif grep -Eqi 'not found|manifest unknown|name unknown|does not exist' /tmp/inspect.err; then
+            found=false
+          else
+            cat /tmp/inspect.err; echo "::error::cannot tell whether $IMAGE:$VER exists"; exit 1
+          fi
+          echo "exists=$found" >> "$GITHUB_OUTPUT"
+          if [ "$found" = true ] && [ "$FORCE" != true ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "### no-op" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`$IMAGE:$VER\` already exists (digest $(grep -m1 '^Digest:' /tmp/inspect.out | awk '{print $2}')). Nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The fork's branches carry upstream's .github/workflows changes, which GITHUB_TOKEN may not
+      # push. A repository deploy key (write access, Actions secret DEPLOY_KEY) has no such limit.
+      - name: SSH deploy key
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_KEY" ] || { echo "::error::secret DEPLOY_KEY is not set"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/od_deploy && chmod 600 ~/.ssh/od_deploy
+          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/od_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
+
+      - name: Patched tree (devbox branch)
+        id: tree
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          PATCH_BRANCH: ${{ inputs.patch_branch }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh
+          scripts/prepare-tree.sh "${{ steps.rel.outputs.tag }}" "$RUNNER_TEMP/src" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.skip != 'true'
+
+      # amd64 only, built natively (upstream's own multi-arch publish failed at this step under
+      # emulation: `pnpm store prune` EFAULT; see README).
+      - name: Build upstream base image
+        if: steps.exists.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/src
+          file: ${{ runner.temp }}/src/deploy/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: od-base:ci
+          cache-from: type=gha,scope=od-base
+          cache-to: type=gha,scope=od-base,mode=max
+
+      - name: Build fork layer
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          VER: ${{ steps.rel.outputs.ver }}
+          TAG: ${{ steps.rel.outputs.tag }}
+          IMAGE: ${{ steps.rel.outputs.image }}
+          COMMIT: ${{ steps.tree.outputs.commit }}
+        run: |
+          set -euo pipefail
+          docker build -f docker/Dockerfile \
+            --build-arg BASE=od-base:ci \
+            --build-arg OD_VERSION="$VER" --build-arg OD_UPSTREAM_TAG="$TAG" \
+            --build-arg OD_REVISION="$COMMIT" --build-arg OD_CREATED="$(date -u +%FT%TZ)" \
+            -t "$IMAGE:$VER" .
+          docker image ls "$IMAGE:$VER"
+          size=$(docker image inspect "$IMAGE:$VER" --format '{{.Size}}')
+          echo "image size: $(( size / 1024 / 1024 )) MiB"
+          echo "- image size: $(( size / 1024 / 1024 )) MiB" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        if: steps.exists.outputs.skip != 'true'
+        run: scripts/smoke.sh "${{ steps.rel.outputs.image }}:${{ steps.rel.outputs.ver }}"
+
+      # Reached only when the smoke test passed. :<version> first, then :latest (same digest),
+      # and :latest only for the newest stable release (never moved back by an old-tag rebuild).
+      - name: Push
+        id: push
+        if: steps.exists.outputs.skip != 'true' && (github.event_name == 'schedule' || inputs.push_image)
+        env:
+          VER: ${{ steps.rel.outputs.ver }}
+          IMAGE: ${{ steps.rel.outputs.image }}
+          IS_LATEST: ${{ steps.rel.outputs.is_latest }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$VER"
+          if [ "$IS_LATEST" = true ]; then
+            docker tag "$IMAGE:$VER" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          else
+            echo "$VER is not the newest stable release: :latest left alone"
+          fi
+          d1=$(docker buildx imagetools inspect "$IMAGE:$VER" --format '{{.Manifest.Digest}}')
+          echo "digest=$d1" >> "$GITHUB_OUTPUT"
+          if [ "$IS_LATEST" = true ]; then
+            d2=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')
+            [ "$d1" = "$d2" ] || { echo "::error::latest ($d2) != $VER ($d1)"; exit 1; }
+          fi
+          {
+            echo "### published"
+            echo "- \`$IMAGE:$VER\` $d1"
+            [ "$IS_LATEST" = true ] && echo "- \`$IMAGE:latest\` $d1"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run (nothing pushed)
+        if: steps.exists.outputs.skip != 'true' && github.event_name != 'schedule' && !inputs.push_image
+        run: |
+          echo "### dry run - built and smoke-tested, registry push disabled" | tee -a "$GITHUB_STEP_SUMMARY"
