@@ -59,9 +59,18 @@ else
   git checkout -q -B "$BRANCH" "$TAG"
   for c in "${PATCH[@]}"; do
     subj=$(git log -1 --format=%s "$c")
-    if git cherry-pick -x "$c" >/dev/null 2>&1; then
+    before=$(git rev-parse HEAD)
+    rc=0; git cherry-pick -x "$c" >/tmp/cp.out 2>/tmp/cp.err || rc=$?
+    if [[ $rc -eq 0 ]]; then
       log "applied cleanly: $subj"
       continue
+    fi
+    log "cherry-pick exit $rc for '$subj'"; sed 's/^/[git] /' /tmp/cp.err | tail -15 >&2
+    if [[ -z $(git diff --name-only --diff-filter=U) && ! -e "$(git rev-parse --git-dir)/CHERRY_PICK_HEAD" ]]; then
+      # no conflict and no pick in progress: git failed for another reason. Fail loudly with
+      # the state instead of guessing; never treat a moved HEAD as success silently.
+      log "no conflict and no cherry-pick in progress; HEAD $before -> $(git rev-parse HEAD)"
+      die "cherry-pick of '$subj' returned $rc without a conflict (see [git] lines above)"
     fi
     if python3 "$HERE/resolve-conflicts.py" >&2; then
       git add -A
