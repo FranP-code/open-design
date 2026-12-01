@@ -13,7 +13,7 @@
 #
 # Env: PATCH_BRANCH   branch name override (default devbox-<version>); CI uses cipatch-test-<ver>
 #      FORK_URL / UPSTREAM_URL   remotes (defaults: the fork over SSH, upstream over https)
-#      CLONE_FILTER   git clone filter (default --filter=blob:none; empty to disable)
+#      CLONE_FILTER   git clone filter (default none = full clone)
 #      NO_BRANCH_PUSH=1   do not push a newly created branch
 # Output: key=value lines (commit, branch, created, base) on stdout and in $GITHUB_OUTPUT.
 set -euo pipefail
@@ -25,7 +25,9 @@ VER=${TAG#open-design-v}
 BRANCH=${PATCH_BRANCH:-devbox-$VER}
 FORK_URL=${FORK_URL:-git@github.com:FranP-code/open-design.git}
 UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/nexu-io/open-design.git}
-CLONE_FILTER=${CLONE_FILTER---filter=blob:none}
+# Full clone on purpose: a blobless clone makes git lazily fetch blobs of the upstream tag from the
+# fork (the only promisor remote), which fails with "not our ref" during cherry-pick.
+CLONE_FILTER=${CLONE_FILTER-}
 
 log() { echo "[prepare-tree] $*" >&2; }
 die() { echo "[prepare-tree] FAILED: $*" >&2; exit 1; }
