@@ -144,12 +144,24 @@ jobs:
 
       # amd64 only, built natively (upstream's own multi-arch publish failed at this step under
       # emulation: `pnpm store prune` EFAULT; see README).
+      # Releases before 0.27.2 run onnxruntime-node's install hook, which downloads optional CUDA
+      # binaries from a URL that now answers 404 and fails `pnpm install`. 0.27.2 ignores that build
+      # script. Skip the CUDA download for every tag through a copy of upstream's Dockerfile
+      # (the CPU runtime is bundled; the source tree stays untouched).
+      - name: Prepare base Dockerfile
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          sed 's/^ENV CI=true$/ENV CI=true\nENV npm_config_onnxruntime_node_install_cuda=skip/' \
+            "$RUNNER_TEMP/src/deploy/Dockerfile" > "$RUNNER_TEMP/Dockerfile.base"
+          grep -q 'onnxruntime_node_install_cuda=skip' "$RUNNER_TEMP/Dockerfile.base" || { echo "::error::could not inject the onnxruntime env into the base Dockerfile"; exit 1; }
+
       - name: Build upstream base image
         if: steps.exists.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: ${{ runner.temp }}/src
-          file: ${{ runner.temp }}/src/deploy/Dockerfile
+          file: ${{ runner.temp }}/Dockerfile.base
           platforms: linux/amd64
           load: true
           push: false
