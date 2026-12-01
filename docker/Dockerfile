@@ -19,9 +19,12 @@ USER root
 # libgcc/libstdc++/ripgrep: the musl build of the Claude Code native binary needs them
 #   (with USE_BUILTIN_RIPGREP=0 it uses the system rg, as Anthropic documents for Alpine).
 # fonts: compositions and generated HTML need real fonts or text renders as boxes.
+# python3 + rsvg-convert: agent-side tooling such as the logo-design skill's scripts (SVG audit,
+#   PNG renders, favicon.ico) that design runs call from their shell.
 RUN apk add --no-cache \
       chromium ffmpeg ripgrep libgcc libstdc++ curl fontconfig \
       font-noto font-noto-emoji font-inter ttf-dejavu \
+      python3 rsvg-convert \
  && mkdir -p /opt/od-tools
 
 # opencode + HyperFrames: whatever is latest on npm when the image is built.

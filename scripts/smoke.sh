@@ -60,7 +60,7 @@ CLAUDE_V=$(x claude --version) || fail "claude --version failed inside the conta
 echo "claude: $CLAUDE_V"
 OPENCODE_V=$(x opencode --version) || fail "opencode --version failed inside the container"
 echo "opencode: $OPENCODE_V"
-x sh -c 'command -v claude opencode ffmpeg ffprobe chromium' || fail "a tool is missing from PATH"
+x sh -c 'command -v claude opencode ffmpeg ffprobe chromium python3 rsvg-convert' || fail "a tool is missing from PATH"
 # the daemon auto-detects agent CLIs on PATH at startup: it must see both
 agents=$(curl -sf -m 20 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/agents" || true)
 echo "$agents" | python3 -c '
