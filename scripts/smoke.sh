@@ -110,12 +110,14 @@ x sh -c "printf %s '$P' > /app/.od/smoke-project-id"
 docker stop -t 20 "$NAME" >/dev/null
 start -e npm_config_registry=http://127.0.0.1:9 -e OD_CLAUDE_CODE_INSTALL_TIMEOUT=30
 wait_health
-docker logs "$NAME" 2>&1 | grep '\[od-entrypoint\]' || true
-docker logs "$NAME" 2>&1 | grep -q 'using existing copy' || fail "entrypoint did not fall back to the existing claude copy"
+LOGS=$(docker logs "$NAME" 2>&1 || true)   # captured: `grep -q` on a pipe would SIGPIPE docker under pipefail
+grep '\[od-entrypoint\]' <<<"$LOGS" || true
+grep -q 'using existing copy' <<<"$LOGS" || fail "entrypoint did not fall back to the existing claude copy"
 CLAUDE_V2=$(x claude --version) || fail "claude --version failed after restart"
 [[ $CLAUDE_V2 == "$CLAUDE_V" ]] || fail "claude changed across restart without npm: '$CLAUDE_V' -> '$CLAUDE_V2'"
 x test -s "/app/.od/projects/$(x cat /app/.od/smoke-project-id)/smoke.mp4" || fail "project data lost across restart"
-curl -sf -m 10 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/projects" | grep -q zz-image-smoke || fail "project missing from the API after restart"
+PROJ=$(curl -sf -m 10 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/projects") || fail "/api/projects failed after restart"
+grep -q zz-image-smoke <<<"$PROJ" || fail "project missing from the API after restart"
 endlog
 
 echo "SMOKE OK: $IMAGE | claude $CLAUDE_V | opencode $OPENCODE_V | mp4 ${dur}s"
