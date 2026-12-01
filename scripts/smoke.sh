@@ -80,9 +80,10 @@ P=$(x "${OD[@]}" project create --name zz-image-smoke --skill hyperframes --desi
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["project"]["id"])') || fail "od project create failed"
 x "${OD[@]}" media scaffold --project "$P" --composition-dir .hyperframes-cache/smoke --json >/dev/null || fail "od media scaffold failed"
 C=/app/.od/projects/$P/.hyperframes-cache/smoke
-docker cp "$COMPOSITION" "$NAME:/tmp/index.html"
+# root fs is read-only (docker cp can't write there): stream the file into the volume path
+docker exec -i "$NAME" sh -c "cat > '$C/index.html'" < "$COMPOSITION" || fail "could not place the composition"
 GSAP=$(x sh -c 'ls /opt/od-tools/node_modules/hyperframes/dist/vendor/npm/gsap@*/dist/gsap.min.js | sort -V | tail -1') || fail "no gsap.min.js in the HyperFrames install"
-x sh -c "cp /tmp/index.html '$C/index.html' && cp '$GSAP' '$C/gsap.min.js'"
+x sh -c "cp '$GSAP' '$C/gsap.min.js'"
 gen=$(x "${OD[@]}" media generate --project "$P" --surface video --model hyperframes-html --output smoke.mp4 \
   --composition-dir .hyperframes-cache/smoke 2>/tmp/render.err) || { cat /tmp/render.err >&2; fail "od media generate failed"; }
 task=$(echo "$gen" | python3 -c 'import json,sys
